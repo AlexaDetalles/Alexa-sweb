@@ -10,6 +10,7 @@ import { registrarVista } from './estadisticas.js';
 import { hojaCsv } from './finanzas.js';
 import { procesarPublicaciones } from './social.js';
 import { recordatoriosDeCobro } from './creditos.js';
+import { manejarMcp, rutasAgente } from './agente.js';
 
 const CABECERAS = {
   'X-Content-Type-Options': 'nosniff',
@@ -41,6 +42,9 @@ async function dentroDelLimite(req, limite, env) {
 }
 
 async function api(req, env, ruta, ctx) {
+  // Endpoints para agentes de IA y MCP (autenticados con Bearer token, sin cookies).
+  if (ruta === 'mcp' || ruta === 'mcp/') return manejarMcp(req, env, ctx);
+  if (ruta.startsWith('agente/')) return rutasAgente(req, env, ruta.slice(7), ctx);
   // Contra ataques desde otros sitios (CSRF): toda escritura debe venir de esta misma web.
   const lectura = ['GET', 'HEAD'].includes(req.method);
   if (!lectura && req.headers.get('Origin') !== new URL(req.url).origin) falla(403, 'Origen no permitido.');

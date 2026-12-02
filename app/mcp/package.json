@@ -1,0 +1,15 @@
+{
+  "name": "alexashop-mcp",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Puente MCP local de AlexaShop para procesar imágenes locales y operar D1/R2 en Cloudflare.",
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    "sharp": "^0.34.1",
+    "zod": "^3.24.2"
+  }
+}

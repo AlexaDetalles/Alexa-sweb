@@ -118,24 +118,34 @@ const PNG_FIRMA = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 const tipoDeFoto = (b) => (b.length > 12 && ascii(b, 0, 4) === 'RIFF' && ascii(b, 8, 12) === 'WEBP' ? 'webp' : b.length > 12 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff ? 'jpg' : b.length > 12 && PNG_FIRMA.every((v, i) => b[i] === v) ? 'png' : null);
 const TIPOS_FOTO = { webp: 'image/webp', jpg: 'image/jpeg', png: 'image/png' };
 
-/** El panel reduce la foto a 1200 y 600 px (WebP; JPEG en navegadores que no crean WebP; PNG si la foto está recortada y no hay WebP) y manda las dos del mismo tipo. */
-async function subirFoto(req, env) {
-  const form = await req.formData();
+/** Valida los bytes (WebP, JPEG o PNG) de ambas resoluciones y guarda 1200 y 600 px en R2. */
+export async function guardarFotoBytes(env, bytes1200, bytes600) {
   const id = crypto.randomUUID();
   const piezas = [];
   let tipo = null;
-  for (const tam of ['1200', '600']) {
-    const f = form.get(tam);
-    if (!f || typeof f === 'string') falla(400, 'Falta la foto.');
-    if (f.size > 2 * 1024 * 1024) falla(400, 'La foto pesa demasiado (máximo 2 MB después de reducirla).');
-    const bytes = new Uint8Array(await f.arrayBuffer());
+  for (const [tam, bytes] of [['1200', bytes1200], ['600', bytes600]]) {
+    if (!(bytes instanceof Uint8Array) || !bytes.length) falla(400, 'Falta la foto.');
+    if (bytes.byteLength > 2 * 1024 * 1024) falla(400, 'La foto pesa demasiado (máximo 2 MB después de reducirla).');
     const t = tipoDeFoto(bytes);
     if (!t || (tipo && t !== tipo)) falla(400, 'Formato de foto no válido.');
     tipo = t;
     piezas.push([`productos/${id}-${tam}.${t}`, bytes]);
   }
   await Promise.all(piezas.map(([clave, bytes]) => env.FOTOS.put(clave, bytes, { httpMetadata: { contentType: TIPOS_FOTO[tipo], cacheControl: 'public, max-age=31536000, immutable' } })));
-  return json({ url: `/fotos/productos/${id}-1200.${tipo}` });
+  return { url: `/fotos/productos/${id}-1200.${tipo}`, miniatura_url: `/fotos/productos/${id}-600.${tipo}`, tipo };
+}
+
+/** El panel reduce la foto a 1200 y 600 px (WebP; JPEG en navegadores que no crean WebP; PNG si la foto está recortada y no hay WebP) y manda las dos del mismo tipo. */
+export async function subirFoto(req, env) {
+  const form = await req.formData();
+  const leer = async (tam) => {
+    const f = form.get(tam);
+    if (!f || typeof f === 'string') falla(400, 'Falta la foto.');
+    if (f.size > 2 * 1024 * 1024) falla(400, 'La foto pesa demasiado (máximo 2 MB después de reducirla).');
+    return new Uint8Array(await f.arrayBuffer());
+  };
+  const { url } = await guardarFotoBytes(env, await leer('1200'), await leer('600'));
+  return json({ url });
 }
 
 export async function servirFoto(env, clave) {
@@ -146,7 +156,7 @@ export async function servirFoto(env, clave) {
 }
 
 /** Borra los archivos de una foto subida, salvo que otro producto (duplicado) todavía la use. */
-async function soltarFoto(env, url) {
+export async function soltarFoto(env, url) {
   if (!url?.startsWith('/fotos/')) return; // las fotos que vienen con la web no se tocan
   const [p, o] = await env.BD.batch([
     env.BD.prepare('SELECT 1 FROM productos WHERE imagen_url = ?').bind(url),
@@ -182,7 +192,7 @@ async function revisarPadre(env, id, padreId) {
   if (id && (await env.BD.prepare('SELECT 1 FROM categorias WHERE padre_id = ?').bind(id).first())) falla(400, 'Esta categoría tiene subcategorías, por eso no puede ir dentro de otra.');
 }
 
-async function crearCategoria(env, d) {
+export async function crearCategoria(env, d) {
   const c = V.categoria(d, true);
   await revisarPadre(env, null, c.padre_id);
   // El código corto sale del nombre ("Zapatos de niño" → ZAPATOSDENIN) y se vuelve único si ya existe.
@@ -195,14 +205,14 @@ async function crearCategoria(env, d) {
   return json({ id }, 201);
 }
 
-async function cambiarCategoria(env, id, d) {
+export async function cambiarCategoria(env, id, d) {
   const c = V.categoria(d);
   if ('padre_id' in c) await revisarPadre(env, id, c.padre_id);
   noExiste(await actualizar(env, 'categorias', [['id', id]], c), 'La categoría ya no existe.');
   return json({ ok: true });
 }
 
-async function borrarCategoria(env, id) {
+export async function borrarCategoria(env, id) {
   const [hijas, prods] = await env.BD.batch([
     env.BD.prepare('SELECT count(*) AS n FROM categorias WHERE padre_id = ?').bind(id),
     env.BD.prepare('SELECT count(*) AS n FROM productos WHERE categoria_id = ?').bind(id),
@@ -219,14 +229,14 @@ async function revisarCategoria(env, id) {
 }
 
 /** Referencia automática: PREFIJO-NN, donde NN sigue al número más alto de ese prefijo (HP-22 → HP-23). */
-async function referenciaLibre(env, categoriaId) {
+export async function referenciaLibre(env, categoriaId) {
   const prefijo = categoriaId;
   const { results } = await env.BD.prepare("SELECT id FROM productos WHERE id LIKE ? || '-%'").bind(prefijo).all();
   const max = results.reduce((m, r) => { const n = Number(r.id.slice(prefijo.length + 1)); return Number.isInteger(n) ? Math.max(m, n) : m; }, 0);
   return `${prefijo}-${String(max + 1).padStart(2, '0')}`;
 }
 
-async function crearProducto(env, d) {
+export async function crearProducto(env, d) {
   const p = V.producto(d, true);
   if (!p.talla) { const t = leerTallas(p.descripcion); if (t) p.talla = t; } // la talla que escribiste en la descripción pasa sola al campo Talla
   await revisarCategoria(env, p.categoria_id);
@@ -253,7 +263,7 @@ async function revisarLote(env, loteId, tipoStock) {
 }
 
 /** Llena el campo Talla de todos los productos que lo tienen vacío, leyendo la descripción. Con {aplicar: false} solo muestra qué haría. */
-async function rellenarTallas(env, d) {
+export async function rellenarTallas(env, d) {
   const { results } = await env.BD.prepare("SELECT id, nombre, descripcion, talla FROM productos WHERE borrado_en IS NULL AND talla = '' ORDER BY nombre").all();
   const cambios = [], sinLeer = [];
   for (const r of results) {
@@ -268,7 +278,7 @@ async function rellenarTallas(env, d) {
   return json({ aplicado: d?.aplicar !== false, cambios, sin_leer: sinLeer });
 }
 
-async function cambiarProducto(env, id, d) {
+export async function cambiarProducto(env, id, d) {
   const p = V.producto(d);
   if ('categoria_id' in p) await revisarCategoria(env, p.categoria_id);
   const antes = await env.BD.prepare('SELECT imagen_url, lote_id, lote_cantidad, cantidad, tipo_stock, descripcion, talla FROM productos WHERE id = ?').bind(id).first();
@@ -295,7 +305,7 @@ async function cambiarProducto(env, id, d) {
 }
 
 /** Duplicar: copia el producto con una referencia nueva (y la misma foto, que se borra solo cuando nadie la usa). */
-async function duplicarProducto(env, id) {
+export async function duplicarProducto(env, id) {
   const o = await env.BD.prepare('SELECT * FROM productos WHERE id = ?').bind(id).first();
   if (!o) falla(404, 'El producto ya no existe.');
   const nuevo = await referenciaLibre(env, o.categoria_id);
@@ -420,7 +430,7 @@ async function borrarOpcion(env, publico, id) {
 
 const ORDENABLES = { productos: ['id'], categorias: ['id'], opciones: ['publico', 'id'], pasos: ['publico', 'id'] };
 /** Guarda el orden de una lista: el primero de `ids` queda arriba. */
-async function ordenar(env, d) {
+export async function ordenar(env, d) {
   const claves = ORDENABLES[d.tabla];
   if (!claves || !Array.isArray(d.ids) || d.ids.length > 2000) falla(400, 'Orden no válido.');
   const conPublico = claves.length === 2;
